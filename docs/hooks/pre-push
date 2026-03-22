@@ -1,0 +1,108 @@
+#!/bin/bash
+
+ERROR_COLOR="❌ \033[1;31m"
+SUCCESS_COLOR="✅ \033[0;32m"
+INFO_COLOR="📣 \033[33m"
+RESET_COLOR='\033[0m'
+
+MAIN_BRANCH="main"
+
+THREAD_TO_USE=${MAVEN_THREADS:=1}
+REMOTE=$1
+REMOTE_URL=$2
+
+EMPTY_HASH=0000000000000000000000000000000000000000
+
+LOCAL_HASH=""
+while read local_ref local_hash remote_ref remote_hash; do
+    LOCAL_HASH="${local_hash}"
+done
+
+BASE_BRANCH=""
+
+null=$( git merge-base --is-ancestor ${MAIN_BRANCH} ${LOCAL_HASH} )
+if [[ $? -eq 0 ]]; then
+    BASE_BRANCH=${MAIN_BRANCH}
+fi
+
+function info {
+	echo -e "${INFO_COLOR}$1${RESET_COLOR}"
+}
+
+function success {
+	echo -e "${SUCCESS_COLOR}$1${RESET_COLOR}"
+}
+
+function error {
+	echo -e "${ERROR_COLOR}$1${RESET_COLOR}"
+}
+
+function missing_files {
+	missing=$( git status --short | wc -l )
+
+	if [[ ${missing} -ne 0 ]]; then
+		error "There are changes not committed in your git status, is there something you still need to add before committing?"
+		exit 2
+	fi
+}
+
+function branch_locally_rebased {
+    if [[ "${BASE_BRANCH}" = "" ]]; then
+        error "Your branch is not rebased"
+        exit 1
+    fi
+}
+
+function branch_rebased_with_origin {
+    local=$( git rev-parse ${BASE_BRANCH} )
+    remote=$( git rev-parse ${REMOTE}/${BASE_BRANCH} )
+
+    if [[ "${local}" != "${remote}" ]]; then
+        error "Your origin branch is not up-to-date"
+        exit 1
+    fi
+
+	if [[ "${LOCAL_HASH}" != "" ]] && [[ "${LOCAL_HASH}" != ${EMPTY_HASH} ]]; then
+	    null=$( git merge-base --is-ancestor ${BASE_BRANCH} ${LOCAL_HASH} )
+
+	    if [[ $? -eq 1 ]]; then
+            error "Your branch is not rebased with ${REMOTE}/${BASE_BRANCH}"
+            exit 1
+        fi
+	fi
+}
+
+function compile {
+    mvn -T ${THREAD_TO_USE} clean compile > /dev/null 2>&1
+    if [[ $? -ne 0 ]]; then
+        error "Code does not compile, is still in progress? Fix it!"
+        exit 2
+    fi
+}
+
+function unit_tests {
+    mvn -T ${THREAD_TO_USE} test > /dev/null 2>&1
+    if [[ $? -ne 0 ]]; then
+        error "Fix the fucking unit tests!"
+        exit 2
+    fi
+}
+
+info "Checking for missing files"
+missing_files
+
+info "Checking if branch is rebased"
+branch_locally_rebased
+
+info "Checking if branch is on top of ${BASE_BRANCH}"
+branch_rebased_with_origin
+
+info "Compiling"
+compile
+
+info "Running unit tests"
+unit_tests
+
+success "Well done!"
+
+exit 0
